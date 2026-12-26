@@ -30,7 +30,7 @@ vi.mock('imapflow', () => {
           };
         }),
         fetchOne: vi.fn().mockResolvedValue({
-          source: Buffer.from('Email Source'),
+          source: Buffer.from('Subject: Test Subject\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nEmail Source'),
           internalDate: new Date()
         }),
         search: vi.fn().mockResolvedValue([1]),
@@ -86,7 +86,8 @@ describe('ImapClient', () => {
     const client = new ImapClient(account);
     await client.connect();
     const body = await client.fetchMessageBody('1');
-    expect(body.headerLines[0].line).toBe('Email Source');
+    expect(body.headerLines[0].line).toBe('Subject: Test Subject');
+    expect(body.text?.trim()).toBe('Email Source');
   });
 
   it('should fetch thread messages', async () => {

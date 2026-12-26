@@ -9,7 +9,12 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function extractAddresses(field: string): string[] {
   if (/[\r\n\0]/.test(field)) throw new ValidationError('Invalid email address(es): control character');
   const parsed = addressparser(field, { flatten: true });
-  const invalid = parsed.filter(entry => !EMAIL_RE.test(entry.address ?? ''));
+  // Nodemailer accepts obsolete whitespace around @. Keep our input contract strict
+  // while allowing spaces and @ in a display name.
+  const spacedAt = /\s@|@\s/.test(field);
+  const invalid = parsed.filter(({ address }) =>
+    !address || !EMAIL_RE.test(address) || (spacedAt && !field.includes(address))
+  );
   if (invalid.length) {
     throw new ValidationError('Invalid email address(es): ' + invalid.map(entry => entry.address || entry.name).join(', '));
   }
