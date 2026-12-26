@@ -1,6 +1,6 @@
 {
   "name": "@1amsheldon/mail-mcp",
-  "version": "3.1.1",
+  "version": "3.1.2",
   "description": "Mail MCP: IMAP/SMTP, Zimbra, Apple Mail, Microsoft and Mailtrap for Codex and Claude",
   "keywords": [
     "mcp",
@@ -75,7 +75,7 @@
     "cross-keychain": "^1.1.0",
     "imapflow": "^1.6.5",
     "mailparser": "^3.9.15",
-    "nodemailer": "^10.0.9",
+    "nodemailer": "^10.6.11",
     "pdf-parse": "^2.4.5",
     "rate-limiter-flexible": "^10.0.1",
     "smol-toml": "^1.8.0",

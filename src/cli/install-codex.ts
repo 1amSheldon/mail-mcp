@@ -1,10 +1,12 @@
 import { copyFile, lstat, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'smol-toml';
 import { writeTextFileAtomic } from '../utils/atomic-write.js';
 
 export const CODEX_MCP_SERVER_NAME = 'mail';
+const CODEX_HTTP_REQUIREMENT_COMMENT = '# Set required to true to make Mail MCP a prerequisite for starting or resuming Codex.';
 
 export interface CodexInstallResult {
   configPath: string;
@@ -123,7 +125,8 @@ export function buildCodexServerSection(
 
 export function buildCodexHttpServerSection(
   options: CodexHttpServerOptions,
-  serverName: string = CODEX_MCP_SERVER_NAME
+  serverName: string = CODEX_MCP_SERVER_NAME,
+  required = false
 ): string {
   if (!/^[A-Za-z0-9_-]+$/.test(serverName)) {
     throw new Error(`Invalid Codex MCP server name: ${serverName}`);
@@ -141,10 +144,67 @@ export function buildCodexHttpServerSection(
     `url = ${tomlString(url.toString())}`,
     `bearer_token_env_var = ${tomlString(options.bearerTokenEnvVar)}`,
     'enabled = true',
-    'required = true',
+    CODEX_HTTP_REQUIREMENT_COMMENT,
+    `required = ${required}`,
     'startup_timeout_sec = 15.0',
     'tool_timeout_sec = 300.0',
   ].join('\n');
+}
+
+function codexServer(config: Record<string, unknown>, serverName: string): Record<string, unknown> | undefined {
+  return (config.mcp_servers as Record<string, Record<string, unknown>> | undefined)?.[serverName];
+}
+
+function updateLegacyCodexHttpSection(
+  source: string,
+  options: CodexHttpServerOptions,
+  serverName: string
+): string {
+  const optionalSection = buildCodexHttpServerSection(options, serverName);
+  const legacySection = optionalSection.replace(`${CODEX_HTTP_REQUIREMENT_COMMENT}\nrequired = false`, 'required = true');
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const legacyBlock = legacySection.replace(/\n/g, newline);
+  const blockStart = source.indexOf(legacyBlock);
+  const blockEnd = blockStart + legacyBlock.length;
+  if (blockStart < 0 || !['', '\n', '\uFEFF'].includes(source.charAt(blockStart - 1))) return source;
+  if (blockEnd !== source.length && !source.startsWith(newline, blockEnd)) return source;
+  const updated = source.slice(0, blockStart) + optionalSection.replace(/\n/g, newline) + source.slice(blockEnd);
+
+  const config = parse(source.replace(/^\uFEFF/, ''));
+  const server = codexServer(config, serverName);
+  if (!server) return source;
+  const managedOptions = { ...server };
+  // Codex can add per-tool approval settings below the installer-managed connection table.
+  if (typeof managedOptions.tools === 'object' && !Array.isArray(managedOptions.tools)) delete managedOptions.tools;
+  if (!isDeepStrictEqual(managedOptions, { ...codexServer(parse(legacySection), serverName) })) return source;
+
+  // Verify that the literal replacement changed exactly the target key, even if a multiline string
+  // elsewhere in the file happens to contain a copy of the old block.
+  server.required = false;
+  return isDeepStrictEqual(parse(updated.replace(/^\uFEFF/, '')), config) ? updated : source;
+}
+
+export async function migrateLegacyCodexHttpRequirement(
+  configPath: string,
+  options: CodexHttpServerOptions
+): Promise<boolean> {
+  let source: string;
+  try {
+    if (!(await lstat(dirname(configPath))).isDirectory() || !(await lstat(configPath)).isFile()) return false;
+    source = await readFile(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+  const updated = updateLegacyCodexHttpSection(source, options, CODEX_MCP_SERVER_NAME);
+  if (updated === source) return false;
+
+  await copyFile(configPath, `${configPath}.mail-mcp-optional.bak`, constants.COPYFILE_EXCL).catch(error => {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  });
+  if (await readFile(configPath, 'utf8') !== source) return false;
+  await writeTextFileAtomic(configPath, updated);
+  return true;
 }
 
 function upsertCodexServerSection(
@@ -195,17 +255,22 @@ export function upsertCodexHttpServer(
   options: CodexHttpServerOptions,
   serverName: string = CODEX_MCP_SERVER_NAME
 ): string {
+  const migrated = updateLegacyCodexHttpSection(source, options, serverName);
+  if (migrated !== source) return migrated;
+  const existing = codexServer(parse(source.replace(/^\uFEFF/, '')), serverName);
+  const explicitlyRequired = existing?.required === true
+    && existing.url === new URL(options.url).toString()
+    && existing.bearer_token_env_var === options.bearerTokenEnvVar;
   return upsertCodexServerSection(
     source,
-    buildCodexHttpServerSection(options, serverName),
+    buildCodexHttpServerSection(options, serverName, explicitlyRequired),
     serverName
   );
 }
 
 async function installCodexSection(
   configPath: string,
-  section: string,
-  serverName: string
+  update: (source: string) => string
 ): Promise<CodexInstallResult> {
   await mkdir(dirname(configPath), { recursive: true });
 
@@ -228,7 +293,7 @@ async function installCodexSection(
     }
   }
 
-  const updated = upsertCodexServerSection(source, section, serverName);
+  const updated = update(source);
   try {
     parse(updated.replace(/^\uFEFF/, ''));
   } catch (error) {
@@ -255,8 +320,7 @@ export async function installCodex(
 ): Promise<CodexInstallResult> {
   return installCodexSection(
     configPath,
-    buildCodexServerSection(npxArgs, serverName),
-    serverName
+    source => upsertCodexServer(source, npxArgs, serverName)
   );
 }
 
@@ -267,8 +331,7 @@ export async function installCodexHttp(
 ): Promise<CodexInstallResult> {
   return installCodexSection(
     configPath,
-    buildCodexHttpServerSection(options, serverName),
-    serverName
+    source => upsertCodexHttpServer(source, options, serverName)
   );
 }
 

@@ -85,6 +85,8 @@ The installer updates only `[mcp_servers.mail]`, backs up an existing config, an
 
 On Windows, it installs one authenticated Streamable HTTP service at `http://127.0.0.1:8765/mcp`. Every Codex conversation shares the same process and cached per-account connections, so opening more conversations does not create more mail sessions. A windowless supervised task starts it at sign-in and checks health. It installs the public package into an isolated npm prefix and launches its entrypoint directly with Node, with hidden child processes and no command shell.
 
+Mail MCP is optional when Codex starts or resumes a conversation. On update, the managed Windows service changes the unchanged HTTP configuration written by older installers and backs up the old `config.toml` to `config.toml.mail-mcp-optional.bak`. Restart Codex to load the change. If you maintain a customized configuration, check `[mcp_servers.mail]` and set `required = false` if you want Codex to continue when Mail MCP cannot start.
+
 On macOS and Linux, the installer writes a stdio entry that resolves the public package through npx. To select stdio explicitly on any platform:
 
 ```bash
