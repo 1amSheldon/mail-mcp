@@ -47,6 +47,8 @@ describe('validateEmailAddresses', () => {
 
   it('throws ValidationError for address with whitespace in local part', () => {
     expect(() => validateEmailAddresses('user @example.com')).toThrowError(ValidationError);
+    expect(() => validateEmailAddresses('Name <user@ example.com>')).toThrowError(ValidationError);
+    expect(() => validateEmailAddresses('"Name @ Work" <user@example.com>')).not.toThrow();
   });
 
   it('does not throw for empty string (no addresses)', () => {

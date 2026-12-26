@@ -21,7 +21,8 @@ export async function composeMime(message: OutgoingMessage, user: string, roots:
   catch { throw new ZimbraError('INVALID_INPUT', 'Invalid message or attachment. Check base64, size, filenames and configured allowedAttachmentRoots.'); }
   const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows', disableFileAccess: true, disableUrlAccess: true });
   try {
-    const result = await transport.sendMail({ ...prepared, ...metadata, keepBcc: true });
+    const mail = { ...prepared, ...metadata, keepBcc: true };
+    const result = await transport.sendMail(mail);
     if (!Buffer.isBuffer(result.message) || result.message.length > MAX_MIME_BYTES) {
       throw new ZimbraError('INVALID_INPUT', 'The composed message exceeds the 50 MiB limit.');
     }
