@@ -15,13 +15,15 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getAccounts, getConfiguredAccounts } from './config.js';
 import { handleAccountsCommand } from './cli/accounts.js';
 import { handleDraftStateCommand } from './cli/draft-state.js';
 import { getClaudeConfigPath, installClaude } from './cli/install-claude.js';
 import { installClaudeCode } from './cli/install-claude-code.js';
-import { installCodexBundle } from './cli/install-codex.js';
+import { installCodexBundle, migrateLegacyCodexHttpRequirement } from './cli/install-codex.js';
 import {
   buildMailMcpNpxArgs,
   MAIL_MCP_LATEST_SPEC,
@@ -83,6 +85,10 @@ import {
 
 const require = createRequire(import.meta.url);
 const PACKAGE_VERSION = (require('../package.json') as { version: string }).version;
+const WINDOWS_CODEX_HTTP_OPTIONS = {
+  url: `http://${SHARED_HTTP_HOST}:${SHARED_HTTP_PORT}/mcp`,
+  bearerTokenEnvVar: HTTP_BEARER_TOKEN_ENV,
+};
 
 export function parseCliArgs(args: string[]) {
   return parseArgs({
@@ -1795,22 +1801,15 @@ Options:
 
   if (values['install-codex-local'] && process.platform !== 'win32') throw new Error('Local service installer requires Windows');
   if (values['install-codex'] || values['install-codex-local']) {
-    const { join } = await import('node:path');
-    const { homedir } = await import('node:os');
-
     const codexHome = join(homedir(), '.codex');
     const configPath = join(codexHome, 'config.toml');
     try {
       if (process.platform === 'win32') {
-        const expectedUrl = `http://${SHARED_HTTP_HOST}:${SHARED_HTTP_PORT}/mcp`;
         const bundle = await installCodexBundle(configPath, codexHome, {
           skipSkill: values['skip-skill'],
           replaceSkill: values['replace-skill'],
           transport: 'http',
-          options: {
-            url: expectedUrl,
-            bearerTokenEnvVar: HTTP_BEARER_TOKEN_ENV,
-          },
+          options: WINDOWS_CODEX_HTTP_OPTIONS,
         });
         let service;
         try {
@@ -1865,8 +1864,6 @@ Options:
   }
 
   if (values['install-codex-stdio']) {
-    const { join } = await import('node:path');
-    const { homedir } = await import('node:os');
     const codexHome = join(homedir(), '.codex');
     const configPath = join(codexHome, 'config.toml');
     try {
@@ -1985,6 +1982,17 @@ Options:
       recoverUnknownSessions: true,
     });
     console.error(`Mail MCP server running on ${httpHost.url}`);
+    if (process.platform === 'win32' && autoUpdateIntervalMs !== undefined
+      && host === SHARED_HTTP_HOST && port === SHARED_HTTP_PORT && tokenEnv === HTTP_BEARER_TOKEN_ENV) {
+      try {
+        const configPath = join(homedir(), '.codex', 'config.toml');
+        if (await migrateLegacyCodexHttpRequirement(configPath, WINDOWS_CODEX_HTTP_OPTIONS)) {
+          console.error('Mail MCP is now optional at Codex startup. Restart Codex to load the updated settings.');
+        }
+      } catch {
+        console.error('Could not update the legacy Mail MCP requirement. Check [mcp_servers.mail] in ~/.codex/config.toml.');
+      }
+    }
   }
 
   let shutdownPromise: Promise<void> | undefined;

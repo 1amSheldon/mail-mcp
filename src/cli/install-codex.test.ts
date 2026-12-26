@@ -9,6 +9,7 @@ import {
   installCodexBundle,
   installCodexHttp,
   installCodexSkill,
+  migrateLegacyCodexHttpRequirement,
   upsertCodexServer,
 } from './install-codex.js';
 import { buildMailMcpNpxArgs } from './npm-runtime.js';
@@ -45,6 +46,19 @@ describe('installCodex', () => {
   let tempDir: string;
   let configPath: string;
   const runtimeArgs = ['--confirm', '--audit-log', '--redact'];
+  const sharedHttpOptions = {
+    url: 'http://127.0.0.1:8765/mcp',
+    bearerTokenEnvVar: 'MAIL_MCP_BEARER_TOKEN',
+  };
+  const legacyHttpLines = [
+    '[mcp_servers.mail]',
+    'url = "http://127.0.0.1:8765/mcp"',
+    'bearer_token_env_var = "MAIL_MCP_BEARER_TOKEN"',
+    'enabled = true',
+    'required = true',
+    'startup_timeout_sec = 15.0',
+    'tool_timeout_sec = 300.0',
+  ];
 
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), 'install-codex-test-'));
@@ -119,10 +133,7 @@ describe('installCodex', () => {
     ].join('\n');
     await writeFile(configPath, source, 'utf8');
 
-    const result = await installCodexHttp(configPath, {
-      url: 'http://127.0.0.1:8765/mcp',
-      bearerTokenEnvVar: 'MAIL_MCP_BEARER_TOKEN',
-    });
+    const result = await installCodexHttp(configPath, sharedHttpOptions);
 
     const parsed = parse(await readFile(configPath, 'utf8'));
     expect(parsed).toMatchObject({
@@ -132,7 +143,7 @@ describe('installCodex', () => {
           url: 'http://127.0.0.1:8765/mcp',
           bearer_token_env_var: 'MAIL_MCP_BEARER_TOKEN',
           enabled: true,
-          required: true,
+          required: false,
           startup_timeout_sec: 15,
           tool_timeout_sec: 300,
         },
@@ -141,6 +152,58 @@ describe('installCodex', () => {
     expect(JSON.stringify(parsed)).not.toContain('command');
     expect(JSON.stringify(parsed)).not.toContain('actual-secret');
     expect(await readFile(result.backupPath!, 'utf8')).toBe(source);
+  });
+
+  it('migrates the previous HTTP installer config once and preserves every other setting', async () => {
+    const suffix = ['[mcp_servers.mail.tools.mail_mutate]', 'approval_mode = "prompt"', '',
+      '[mcp_servers.search]', 'command = "search"', 'required = true', ''];
+    const source = ['\uFEFFmodel = "gpt-5"', '', ...legacyHttpLines, '', ...suffix].join('\r\n');
+    await mkdir(join(tempDir, '.codex'));
+    await writeFile(configPath, source, 'utf8');
+
+    expect(await migrateLegacyCodexHttpRequirement(configPath, sharedHttpOptions)).toBe(true);
+    const updated = await readFile(configPath, 'utf8');
+    expect(updated).toBe(['\uFEFFmodel = "gpt-5"', '',
+      ...buildCodexHttpServerSection(sharedHttpOptions).split('\n'), '', ...suffix].join('\r\n'));
+    const backupPath = `${configPath}.mail-mcp-optional.bak`;
+    expect(await readFile(backupPath, 'utf8')).toBe(source);
+    expect(await migrateLegacyCodexHttpRequirement(configPath, sharedHttpOptions)).toBe(false);
+
+    const reenabled = updated.replace('required = false', 'required = true');
+    await writeFile(configPath, reenabled, 'utf8');
+    expect(await migrateLegacyCodexHttpRequirement(configPath, sharedHttpOptions)).toBe(false);
+    expect(await readFile(configPath, 'utf8')).toBe(reenabled);
+    expect(await readFile(backupPath, 'utf8')).toBe(source);
+  });
+
+  it('migrates the previous defaults when the file ends without a newline', async () => {
+    await mkdir(join(tempDir, '.codex'));
+    await writeFile(configPath, legacyHttpLines.join('\n'), 'utf8');
+    expect(await migrateLegacyCodexHttpRequirement(configPath, sharedHttpOptions)).toBe(true);
+    expect(await readFile(configPath, 'utf8')).toBe(buildCodexHttpServerSection(sharedHttpOptions));
+  });
+
+  it('migrates the previous defaults when reinstalling, and preserves a deliberate requirement policy', async () => {
+    await mkdir(join(tempDir, '.codex'));
+    await writeFile(configPath, [...legacyHttpLines, ''].join('\n'), 'utf8');
+    await installCodexHttp(configPath, sharedHttpOptions);
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ mcp_servers: { mail: { required: false } } });
+
+    const customized = [...legacyHttpLines, 'enabled_tools = ["mail_query"]', ''].join('\n');
+    await writeFile(configPath, customized, 'utf8');
+    expect(await migrateLegacyCodexHttpRequirement(configPath, sharedHttpOptions)).toBe(false);
+    expect(await readFile(configPath, 'utf8')).toBe(customized);
+    await installCodexHttp(configPath, sharedHttpOptions);
+    expect(parse(await readFile(configPath, 'utf8'))).toMatchObject({ mcp_servers: { mail: { required: true } } });
+  });
+
+  it('does not migrate a missing config or a copy of the old block embedded in a TOML string', async () => {
+    expect(await migrateLegacyCodexHttpRequirement(configPath, sharedHttpOptions)).toBe(false);
+    const source = ['instructions = """', ...legacyHttpLines, '"""', ...legacyHttpLines, ''].join('\n');
+    await mkdir(join(tempDir, '.codex'));
+    await writeFile(configPath, source, 'utf8');
+    expect(await migrateLegacyCodexHttpRequirement(configPath, sharedHttpOptions)).toBe(false);
+    expect(await readFile(configPath, 'utf8')).toBe(source);
   });
 
   it('rejects unsafe HTTP config values', () => {
