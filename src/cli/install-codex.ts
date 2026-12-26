@@ -151,7 +151,7 @@ export function buildCodexHttpServerSection(
   ].join('\n');
 }
 
-function codexServer(config: ReturnType<typeof parse>, serverName: string): Record<string, unknown> | undefined {
+function codexServer(config: Record<string, unknown>, serverName: string): Record<string, unknown> | undefined {
   return (config.mcp_servers as Record<string, Record<string, unknown>> | undefined)?.[serverName];
 }
 
@@ -176,7 +176,7 @@ function updateLegacyCodexHttpSection(
   const managedOptions = { ...server };
   // Codex can add per-tool approval settings below the installer-managed connection table.
   if (typeof managedOptions.tools === 'object' && !Array.isArray(managedOptions.tools)) delete managedOptions.tools;
-  if (!isDeepStrictEqual(managedOptions, codexServer(parse(legacySection), serverName))) return source;
+  if (!isDeepStrictEqual(managedOptions, { ...codexServer(parse(legacySection), serverName) })) return source;
 
   // Verify that the literal replacement changed exactly the target key, even if a multiline string
   // elsewhere in the file happens to contain a copy of the old block.
